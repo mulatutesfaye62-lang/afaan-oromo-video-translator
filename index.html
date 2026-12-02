@@ -6,28 +6,41 @@
   <title>Mulatu-App</title>
   <style>
     body { font-family: sans-serif; margin: 0; padding: 16px; background: #f5f7fa; color: #222; }
-    h1 { font-size: 1.6rem; margin-bottom: 2px; }
+    h1 { font-size: 1.6rem; margin: 0 0 2px; }
     .sub { margin: 0 0 8px; color: #555; }
     label { display: block; margin: 16px 0 6px; font-weight: bold; }
-    textarea { width: 100%; box-sizing: border-box; min-height: 140px; padding: 10px; font-size: 1rem; border: 1px solid #aaa; border-radius: 8px; }
+    textarea, input[type=email] { width: 100%; box-sizing: border-box; padding: 10px; font-size: 1rem; border: 1px solid #aaa; border-radius: 8px; }
+    textarea { min-height: 140px; }
     input[type=file] { width: 100%; font-size: 1rem; }
     button { width: 100%; padding: 14px; margin-top: 14px; font-size: 1.1rem; border: none; border-radius: 8px; background: #1a7f4b; color: #fff; }
     button.alt { background: #2b5fb3; }
     button.auto { background: #b3562b; }
-    button:disabled { background: #888; }
-    video { width: 100%; margin-top: 10px; border-radius: 8px; background: #000; }
-    #subs { min-height: 56px; margin-top: 6px; padding: 10px; background: #111; color: #fff; font-size: 1.15rem; text-align: center; border-radius: 8px; }
-    #statusLine { margin-top: 10px; color: #b00020; font-weight: bold; }
+    button.gray { background: #666; }
+    button:disabled { background: #999; }
+    #statusLine { position: sticky; top: 0; z-index: 10; margin: 8px 0; padding: 10px; background: #fff3cd; border: 1px solid #e0c36a; border-radius: 8px; color: #222; font-weight: bold; min-height: 20px; }
+    #stage { position: relative; margin-top: 10px; background: #000; border-radius: 8px; overflow: hidden; }
+    #stage video { display: block; width: 100%; max-height: 70vh; background: #000; }
+    #subs { display: none; position: absolute; left: 8px; right: 8px; bottom: 56px; padding: 4px 8px; text-align: center; color: #fff; font-size: 1.1rem; font-weight: bold; background: rgba(0,0,0,.55); border-radius: 6px; pointer-events: none; }
+    #stage:fullscreen { display: flex; align-items: center; justify-content: center; border-radius: 0; }
+    #stage:fullscreen video { width: 100%; height: 100%; max-height: none; object-fit: contain; }
+    #stage:fullscreen #subs { font-size: 1.4rem; bottom: 70px; }
   </style>
 </head>
 <body>
   <h1>Mulatu-App</h1>
   <p class="sub">Afaan Oromo Video Translator</p>
+  <div id="statusLine">Ready. Step 1: choose a video.</div>
 
   <label for="file">1. Choose English video</label>
   <input type="file" id="file" accept="video/*">
-  <video id="video" controls playsinline></video>
-  <div id="subs">(Oromo subtitles show here while the video plays)</div>
+  <div id="stage">
+    <video id="video" controls playsinline controlslist="nofullscreen"></video>
+    <div id="subs"></div>
+  </div>
+  <button id="fsBtn" class="alt">Full screen with subtitles</button>
+
+  <label for="email">Your email (optional: gives a much bigger free translation limit)</label>
+  <input type="email" id="email" placeholder="name@example.com">
 
   <button id="autoBtn" class="auto">2. Auto-write English captions from video</button>
 
@@ -35,26 +48,60 @@
   <textarea id="english" placeholder="English captions appear here"></textarea>
 
   <button id="translateBtn">3. Translate to Afaan Oromo</button>
-  <div id="statusLine"></div>
 
   <label for="oromo">Afaan Oromo subtitles (editable)</label>
   <textarea id="oromo" placeholder="Translated subtitles appear here"></textarea>
 
-  <button id="applyBtn" class="alt">4. Show subtitles on video</button>
-  <button id="saveBtn" class="alt">Download subtitles (.srt)</button>
+  <button id="applyBtn" class="alt">4. Use these subtitles on the video</button>
+  <button id="saveBtn" class="alt">Download Oromo subtitles (.srt)</button>
+  <button id="saveEnBtn" class="alt">Download English captions (.srt)</button>
+  <button id="clearBtn" class="gray">Clear saved work</button>
 
   <script>
-    var videoEl = document.getElementById("video");
-    var subsBox = document.getElementById("subs");
-    var statusEl = document.getElementById("statusLine");
-    var translateBtn = document.getElementById("translateBtn");
+  (function () {
+    var $ = function (id) { return document.getElementById(id); };
+    var videoEl = $("video"), subsEl = $("subs"), statusEl = $("statusLine"), stage = $("stage");
+    var englishEl = $("english"), oromoEl = $("oromo"), emailEl = $("email");
     var cues = [];
+    var tr = { key: "", done: [] };
 
-    function setStatus(msg) { statusEl.textContent = msg; }
+    function setStatus(m) { statusEl.textContent = m; }
+    window.addEventListener("error", function (e) { setStatus("Page error: " + e.message); });
+    window.addEventListener("unhandledrejection", function (e) {
+      setStatus("Error: " + ((e.reason && e.reason.message) || e.reason));
+    });
 
-    document.getElementById("file").addEventListener("change", function (e) {
+    function save(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+    function load(k) { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } }
+    function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+    var wake = null;
+    async function keepAwake(on) {
+      try {
+        if (on && navigator.wakeLock) { wake = await navigator.wakeLock.request("screen"); }
+        else if (wake) { await wake.release(); wake = null; }
+      } catch (e) {}
+    }
+
+    englishEl.value = load("mulatu_en");
+    oromoEl.value = load("mulatu_om");
+    emailEl.value = load("mulatu_email");
+    englishEl.addEventListener("input", function () { save("mulatu_en", englishEl.value); });
+    oromoEl.addEventListener("input", function () { save("mulatu_om", oromoEl.value); });
+    oromoEl.addEventListener("change", applyCues);
+    if (oromoEl.value.trim()) { cues = parseCues(oromoEl.value); }
+
+    $("file").addEventListener("change", function (e) {
       var f = e.target.files[0];
-      if (f) { videoEl.src = URL.createObjectURL(f); setStatus("Video loaded."); }
+      if (f) {
+        videoEl.src = URL.createObjectURL(f);
+        setStatus("Video loaded (" + Math.round(f.size / 1048576) + " MB). Step 2: tap the orange button.");
+      }
+    });
+
+    $("fsBtn").addEventListener("click", function () {
+      var f = stage.requestFullscreen || stage.webkitRequestFullscreen;
+      if (f) { f.call(stage); } else { setStatus("Full screen is not supported here."); }
     });
 
     function parseTime(s) {
@@ -65,16 +112,13 @@
     }
     function pad(n, w) { n = String(n); while (n.length < w) n = "0" + n; return n; }
     function fmtTime(t) {
-      var ms = Math.round((t % 1) * 1000);
-      var s = Math.floor(t);
+      var ms = Math.round((t % 1) * 1000), s = Math.floor(t);
       if (ms === 1000) { ms = 0; s += 1; }
       return pad(Math.floor(s / 3600), 2) + ":" + pad(Math.floor(s / 60) % 60, 2) + ":" + pad(s % 60, 2) + "," + pad(ms, 3);
     }
-
     function parseCues(text) {
       var out = [];
-      var blocks = text.replace(/\r/g, "").split(/\n\s*\n/);
-      blocks.forEach(function (b) {
+      text.replace(/\r/g, "").split(/\n\s*\n/).forEach(function (b) {
         var lines = b.split("\n");
         for (var i = 0; i < lines.length; i++) {
           if (lines[i].indexOf("-->") > -1) {
@@ -87,7 +131,11 @@
       });
       return out;
     }
-
+    function cuesToSrt(list) {
+      return list.map(function (c, i) {
+        return (i + 1) + "\n" + fmtTime(c.start) + " --> " + fmtTime(c.end) + "\n" + c.text + "\n";
+      }).join("\n");
+    }
     function plainToCues(text, duration) {
       var sentences = (text.match(/[^.!?\n]+[.!?]*/g) || []).map(function (s) { return s.trim(); }).filter(Boolean);
       var total = sentences.reduce(function (a, s) { return a + s.length; }, 0);
@@ -99,6 +147,52 @@
       });
       return out;
     }
+    function refine(list) {
+      var out = [];
+      list.forEach(function (c) {
+        if (c.text.length <= 84) { out.push(c); return; }
+        var parts = (c.text.match(/[^.!?,;]+[.!?,;]*\s*/g) || [c.text]).map(function (s) { return s.trim(); }).filter(Boolean);
+        var groups = [], cur = "";
+        parts.forEach(function (p) {
+          if (cur && (cur + " " + p).length > 84) { groups.push(cur); cur = p; }
+          else { cur = cur ? cur + " " + p : p; }
+        });
+        if (cur) groups.push(cur);
+        var total = groups.reduce(function (a, g) { return a + g.length; }, 0);
+        var t = c.start, dur = c.end - c.start;
+        groups.forEach(function (g) {
+          var len = dur * g.length / total;
+          out.push({ start: t, end: t + len, text: g });
+          t += len;
+        });
+      });
+      return out;
+    }
+
+    function showCue() {
+      var t = videoEl.currentTime, line = "";
+      for (var i = 0; i < cues.length; i++) {
+        if (t >= cues[i].start && t < cues[i].end) { line = cues[i].text; break; }
+      }
+      subsEl.textContent = line;
+      subsEl.style.display = line ? "block" : "none";
+    }
+    videoEl.addEventListener("timeupdate", showCue);
+    videoEl.addEventListener("seeked", showCue);
+
+    function applyCues() {
+      cues = parseCues(oromoEl.value);
+      if (cues.length) { setStatus("Subtitles ready (" + cues.length + "). Press play on the video."); }
+      else { setStatus("No subtitles found in the Oromo box."); }
+      showCue();
+    }
+    $("applyBtn").addEventListener("click", function () {
+      applyCues();
+      if (cues.length) videoEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+
+    /* ---------- Translation ---------- */
+    function decodeHtml(s) { var d = document.createElement("textarea"); d.innerHTML = s; return d.value; }
 
     function splitText(text) {
       var parts = text.match(/[^.!?\n]+[.!?]*\s*/g) || [text];
@@ -116,145 +210,171 @@
       return chunks;
     }
 
-    async function translateChunk(chunk) {
-      var url = "https://api.mymemory.translated.net/get?" + new URLSearchParams({ q: chunk, langpair: "en|om" });
-      var res = await fetch(url);
-      if (!res.ok) throw new Error("Service error " + res.status);
-      var data = await res.json();
-      if (data.responseStatus != 200) throw new Error(data.responseDetails || "Translation failed");
-      return data.responseData.translatedText;
+    async function translateChunk(chunk, email) {
+      var params = { q: chunk, langpair: "en|om" };
+      if (email) params.de = email;
+      var url = "https://api.mymemory.translated.net/get?" + new URLSearchParams(params);
+      for (var tries = 0; tries < 3; tries++) {
+        try {
+          var res = await fetch(url);
+          if (res.status === 429) throw new Error("QUOTA");
+          if (!res.ok) throw new Error("Service error " + res.status);
+          var data = await res.json();
+          var txt = (data.responseData && data.responseData.translatedText) || "";
+          if (data.quotaFinished || /MYMEMORY WARNING/i.test(txt) || data.responseStatus == 429) throw new Error("QUOTA");
+          if (data.responseStatus != 200) throw new Error(data.responseDetails || "Translation failed");
+          return decodeHtml(txt);
+        } catch (e) {
+          if (e.message === "QUOTA" || tries === 2) throw e;
+          await sleep(1500);
+        }
+      }
     }
-
-    async function translateText(text) {
+    async function translateText(text, email) {
       var chunks = splitText(text), out = [];
-      for (var i = 0; i < chunks.length; i++) out.push(await translateChunk(chunks[i]));
+      for (var i = 0; i < chunks.length; i++) out.push(await translateChunk(chunks[i], email));
       return out.join(" ");
     }
 
-    function cuesToSrt(list) {
-      return list.map(function (c, i) {
-        return (i + 1) + "\n" + fmtTime(c.start) + " --> " + fmtTime(c.end) + "\n" + c.text + "\n";
-      }).join("\n");
-    }
+    function writeOromo() { oromoEl.value = cuesToSrt(tr.done); save("mulatu_om", oromoEl.value); }
 
+    var translateBtn = $("translateBtn");
     translateBtn.addEventListener("click", async function () {
-      var text = document.getElementById("english").value.trim();
-      if (!text) { setStatus("Please make English captions first."); return; }
-      var src = text.indexOf("-->") > -1 ? parseCues(text) : null;
-      if (!src) {
+      var text = englishEl.value.trim();
+      if (!text) { setStatus("Please make English captions first (button 2)."); return; }
+      var src;
+      if (text.indexOf("-->") > -1) { src = parseCues(text); }
+      else {
         if (!videoEl.duration || !isFinite(videoEl.duration)) { setStatus("Choose a video first so I can time the subtitles."); return; }
         src = plainToCues(text, videoEl.duration);
       }
+      src = refine(src);
       if (!src.length) { setStatus("I could not read any captions."); return; }
+      if (tr.key !== text) { tr = { key: text, done: [] }; }
+      var email = emailEl.value.trim();
+      save("mulatu_email", email);
       translateBtn.disabled = true;
+      await keepAwake(true);
       try {
-        var result = [];
-        for (var i = 0; i < src.length; i++) {
-          setStatus("Translating " + (i + 1) + " of " + src.length + "...");
-          result.push({ start: src[i].start, end: src[i].end, text: await translateText(src[i].text) });
+        for (var i = tr.done.length; i < src.length; i++) {
+          setStatus("Translating " + (i + 1) + " of " + src.length + "... keep this page open.");
+          var t = await translateText(src[i].text, email);
+          tr.done.push({ start: src[i].start, end: src[i].end, text: t });
+          if (i % 5 === 4) writeOromo();
         }
-        document.getElementById("oromo").value = cuesToSrt(result);
-        cues = result;
-        setStatus("Done (" + cues.length + " subtitles). Now tap button 4, then play the video.");
+        writeOromo();
+        applyCues();
+        setStatus("Done: " + tr.done.length + " subtitles. Press play on the video.");
       } catch (e) {
-        setStatus("Error: " + e.message + ". Try shorter text or try later.");
+        writeOromo();
+        applyCues();
+        if (e.message === "QUOTA") {
+          setStatus("Free daily limit reached after " + tr.done.length + " of " + src.length + " subtitles. Type your email in the email box and tap button 3 again. It continues where it stopped.");
+        } else {
+          setStatus("Stopped after " + tr.done.length + " of " + src.length + ": " + e.message + ". Tap button 3 to continue.");
+        }
       }
+      await keepAwake(false);
       translateBtn.disabled = false;
     });
 
-    document.getElementById("applyBtn").addEventListener("click", function () {
-      cues = parseCues(document.getElementById("oromo").value);
-      if (cues.length) {
-        setStatus("Subtitles ready (" + cues.length + "). Scroll up, go to 0:00, press play.");
-        videoEl.scrollIntoView({ behavior: "smooth", block: "center" });
-        showCue();
-      } else {
-        setStatus("No subtitles found in the Oromo box. Tap button 3 first.");
-      }
-    });
-
-    function showCue() {
-      var t = videoEl.currentTime, line = "";
-      for (var i = 0; i < cues.length; i++) {
-        if (t >= cues[i].start && t < cues[i].end) { line = cues[i].text; break; }
-      }
-      subsBox.textContent = line;
-    }
-    videoEl.addEventListener("timeupdate", showCue);
-    videoEl.addEventListener("seeked", showCue);
-
-    document.getElementById("saveBtn").addEventListener("click", function () {
-      var txt = document.getElementById("oromo").value;
-      if (!txt.trim()) { setStatus("Nothing to save yet."); return; }
-      var a = document.createElement("a");
-      a.href = URL.createObjectURL(new Blob([txt], { type: "text/plain" }));
-      a.download = "afaan-oromo-subtitles.srt";
-      a.click();
-      setStatus("Subtitle file saved to your phone.");
-    });
-  </script>
-
-  <script type="module">
-    import { pipeline } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3";
-
-    var autoBtn = document.getElementById("autoBtn");
-    var st = document.getElementById("statusLine");
-    var asr = null;
-
+    /* ---------- Auto English captions ---------- */
     async function getAudio(file) {
-      var buf = await file.arrayBuffer();
       var Ctx = window.AudioContext || window.webkitAudioContext;
-      var ctx = new Ctx();
+      var ctx;
+      try { ctx = new Ctx({ sampleRate: 16000 }); } catch (e) { ctx = new Ctx(); }
+      var buf = await file.arrayBuffer();
       var decoded = await ctx.decodeAudioData(buf);
-      var length = Math.ceil(decoded.duration * 16000);
-      var off = new OfflineAudioContext(1, length, 16000);
+      buf = null;
+      var n = decoded.length, mono = new Float32Array(n);
+      var ch0 = decoded.getChannelData(0);
+      if (decoded.numberOfChannels > 1) {
+        var ch1 = decoded.getChannelData(1);
+        for (var i = 0; i < n; i++) mono[i] = (ch0[i] + ch1[i]) / 2;
+      } else { mono.set(ch0); }
+      var rate = decoded.sampleRate;
+      try { ctx.close(); } catch (e) {}
+      if (rate === 16000) return mono;
+      var off = new OfflineAudioContext(1, Math.ceil(n * 16000 / rate), 16000);
+      var b = off.createBuffer(1, n, rate);
+      b.copyToChannel(mono, 0);
       var src = off.createBufferSource();
-      src.buffer = decoded;
-      src.connect(off.destination);
-      src.start();
-      var rendered = await off.startRendering();
-      return rendered.getChannelData(0);
+      src.buffer = b; src.connect(off.destination); src.start();
+      var r = await off.startRendering();
+      return r.getChannelData(0);
     }
 
-    function ts(t) {
-      var ms = Math.round((t % 1) * 1000), s = Math.floor(t);
-      if (ms === 1000) { ms = 0; s += 1; }
-      function p(n, w) { n = String(n); while (n.length < w) n = "0" + n; return n; }
-      return p(Math.floor(s / 3600), 2) + ":" + p(Math.floor(s / 60) % 60, 2) + ":" + p(s % 60, 2) + "," + p(ms, 3);
-    }
-
+    var asr = null;
+    var autoBtn = $("autoBtn");
     autoBtn.addEventListener("click", async function () {
-      var file = document.getElementById("file").files[0];
-      if (!file) { st.textContent = "Choose a video first."; return; }
+      var file = $("file").files[0];
+      if (!file) { setStatus("Choose a video first."); return; }
       autoBtn.disabled = true;
+      await keepAwake(true);
       try {
-        st.textContent = "Reading the video sound...";
+        setStatus("Reading the video sound...");
         var audio = await getAudio(file);
         if (!asr) {
-          st.textContent = "Downloading speech model (first time only)...";
-          asr = await pipeline("automatic-speech-recognition", "Xenova/whisper-tiny.en", {
+          setStatus("Downloading speech model (first time only)...");
+          var mod = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3");
+          asr = await mod.pipeline("automatic-speech-recognition", "Xenova/whisper-tiny.en", {
             dtype: "q8",
             progress_callback: function (p) {
-              if (p.status === "progress") st.textContent = "Downloading speech model " + Math.round(p.progress) + "%";
+              if (p.status === "progress") setStatus("Downloading speech model " + Math.round(p.progress) + "%");
             }
           });
         }
-        st.textContent = "Listening to the video... this can take 1-3 minutes. Keep this page open.";
-        var out = await asr(audio, { return_timestamps: true, chunk_length_s: 30 });
-        var dur = audio.length / 16000;
-        var chunks = out.chunks || [{ text: out.text, timestamp: [0, dur] }];
-        var srt = chunks.map(function (c, i) {
-          var s = c.timestamp[0] || 0;
-          var e = c.timestamp[1] == null ? dur : c.timestamp[1];
-          return (i + 1) + "\n" + ts(s) + " --> " + ts(e) + "\n" + c.text.trim() + "\n";
-        }).join("\n");
-        document.getElementById("english").value = srt;
-        st.textContent = "English captions ready. Fix any mistakes, then tap button 3.";
+        var SEG = 30 * 16000, list = [];
+        var totalMin = (audio.length / 16000 / 60).toFixed(1);
+        for (var off = 0; off < audio.length; off += SEG) {
+          var slice = audio.subarray(off, Math.min(off + SEG, audio.length));
+          if (slice.length < 8000) break;
+          var t0 = off / 16000;
+          setStatus("Listening: " + (t0 / 60).toFixed(1) + " of " + totalMin + " minutes done. Keep this page open and the screen on.");
+          var out = await asr(slice, { return_timestamps: true });
+          var chunks = out.chunks || [{ text: out.text, timestamp: [0, slice.length / 16000] }];
+          chunks.forEach(function (c) {
+            var txt = (c.text || "").trim();
+            if (!txt || /^[\[\(].*[\]\)]$/.test(txt)) return;
+            var s = t0 + (c.timestamp[0] || 0);
+            var e = c.timestamp[1] == null ? t0 + slice.length / 16000 : t0 + c.timestamp[1];
+            if (e <= s) e = s + 2;
+            list.push({ start: s, end: e, text: txt });
+          });
+          englishEl.value = cuesToSrt(list);
+          save("mulatu_en", englishEl.value);
+        }
+        setStatus("English captions ready (" + list.length + " lines). Fix any mistakes, then tap button 3.");
       } catch (e) {
-        st.textContent = "Auto-captions failed: " + e.message;
+        setStatus("Auto-captions failed: " + e.message + ". If the video is large, try a shorter or smaller video.");
       }
+      await keepAwake(false);
       autoBtn.disabled = false;
     });
+
+    /* ---------- Save / clear ---------- */
+    function download(name, txt) {
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([txt], { type: "text/plain" }));
+      a.download = name;
+      a.click();
+    }
+    $("saveBtn").addEventListener("click", function () {
+      if (!oromoEl.value.trim()) { setStatus("Nothing to save yet."); return; }
+      download("afaan-oromo-subtitles.srt", oromoEl.value);
+      setStatus("Oromo subtitle file saved to your phone.");
+    });
+    $("saveEnBtn").addEventListener("click", function () {
+      if (!englishEl.value.trim()) { setStatus("Nothing to save yet."); return; }
+      download("english-captions.srt", englishEl.value);
+      setStatus("English caption file saved to your phone.");
+    });
+    $("clearBtn").addEventListener("click", function () {
+      englishEl.value = ""; oromoEl.value = ""; cues = []; tr = { key: "", done: [] };
+      save("mulatu_en", ""); save("mulatu_om", ""); showCue();
+      setStatus("Saved work cleared.");
+    });
+  })();
   </script>
 </body>
 </html>
