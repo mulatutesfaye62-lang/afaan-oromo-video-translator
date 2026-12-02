@@ -17,4 +17,21 @@
   <h1>Afaan Oromo Video Translator</h1>
 
   <label for="english">English transcript</label>
-  <textarea id="english" placeh
+  <textarea id="english" placeholder="Paste English captions or transcript here"></textarea>
+
+  <button id="translateBtn">Translate to Afaan Oromo</button>
+  <div id="status"></div>
+
+  <label for="oromo">Afaan Oromo translation (editable)</label>
+  <textarea id="oromo" placeholder="Translation will appear here"></textarea>
+
+  <script>
+    document.getElementById("translateBtn").addEventListener("click", function () {
+      var text = document.getElementById("english").value.trim();
+      var status = document.getElementById("status");
+      if (!text) { status.textContent = "Please paste some English text first."; return; }
+      status.textContent = "Translation service not connected yet (Step 2).";
+    });
+  </script>
+</body>
+</html>
