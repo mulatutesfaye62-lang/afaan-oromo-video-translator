@@ -17,7 +17,7 @@
     button:disabled { background: #888; }
     video { width: 100%; margin-top: 10px; border-radius: 8px; background: #000; }
     #subs { min-height: 56px; margin-top: 6px; padding: 10px; background: #111; color: #fff; font-size: 1.15rem; text-align: center; border-radius: 8px; }
-    #status { margin-top: 10px; color: #555; }
+    #statusLine { margin-top: 10px; color: #b00020; font-weight: bold; }
   </style>
 </head>
 <body>
@@ -27,7 +27,7 @@
   <label for="file">1. Choose English video</label>
   <input type="file" id="file" accept="video/*">
   <video id="video" controls playsinline></video>
-  <div id="subs"></div>
+  <div id="subs">(Oromo subtitles show here while the video plays)</div>
 
   <button id="autoBtn" class="auto">2. Auto-write English captions from video</button>
 
@@ -35,7 +35,7 @@
   <textarea id="english" placeholder="English captions appear here"></textarea>
 
   <button id="translateBtn">3. Translate to Afaan Oromo</button>
-  <div id="status"></div>
+  <div id="statusLine"></div>
 
   <label for="oromo">Afaan Oromo subtitles (editable)</label>
   <textarea id="oromo" placeholder="Translated subtitles appear here"></textarea>
@@ -44,15 +44,17 @@
   <button id="saveBtn" class="alt">Download subtitles (.srt)</button>
 
   <script>
-    var video = document.getElementById("video");
+    var videoEl = document.getElementById("video");
     var subsBox = document.getElementById("subs");
-    var status = document.getElementById("status");
-    var btn = document.getElementById("translateBtn");
+    var statusEl = document.getElementById("statusLine");
+    var translateBtn = document.getElementById("translateBtn");
     var cues = [];
+
+    function setStatus(msg) { statusEl.textContent = msg; }
 
     document.getElementById("file").addEventListener("change", function (e) {
       var f = e.target.files[0];
-      if (f) { video.src = URL.createObjectURL(f); }
+      if (f) { videoEl.src = URL.createObjectURL(f); setStatus("Video loaded."); }
     });
 
     function parseTime(s) {
@@ -65,6 +67,7 @@
     function fmtTime(t) {
       var ms = Math.round((t % 1) * 1000);
       var s = Math.floor(t);
+      if (ms === 1000) { ms = 0; s += 1; }
       return pad(Math.floor(s / 3600), 2) + ":" + pad(Math.floor(s / 60) % 60, 2) + ":" + pad(s % 60, 2) + "," + pad(ms, 3);
     }
 
@@ -85,7 +88,7 @@
       return out;
     }
 
-    function planeToCues(text, duration) {
+    function plainToCues(text, duration) {
       var sentences = (text.match(/[^.!?\n]+[.!?]*/g) || []).map(function (s) { return s.trim(); }).filter(Boolean);
       var total = sentences.reduce(function (a, s) { return a + s.length; }, 0);
       var t = 0, out = [];
@@ -134,51 +137,60 @@
       }).join("\n");
     }
 
-    btn.addEventListener("click", async function () {
+    translateBtn.addEventListener("click", async function () {
       var text = document.getElementById("english").value.trim();
-      if (!text) { status.textContent = "Please make English captions first."; return; }
+      if (!text) { setStatus("Please make English captions first."); return; }
       var src = text.indexOf("-->") > -1 ? parseCues(text) : null;
       if (!src) {
-        if (!video.duration || !isFinite(video.duration)) { status.textContent = "Choose a video first so I can time the subtitles."; return; }
-        src = planeToCues(text, video.duration);
+        if (!videoEl.duration || !isFinite(videoEl.duration)) { setStatus("Choose a video first so I can time the subtitles."); return; }
+        src = plainToCues(text, videoEl.duration);
       }
-      if (!src.length) { status.textContent = "I could not read any captions."; return; }
-      btn.disabled = true;
+      if (!src.length) { setStatus("I could not read any captions."); return; }
+      translateBtn.disabled = true;
       try {
         var result = [];
         for (var i = 0; i < src.length; i++) {
-          status.textContent = "Translating " + (i + 1) + " of " + src.length + "...";
+          setStatus("Translating " + (i + 1) + " of " + src.length + "...");
           result.push({ start: src[i].start, end: src[i].end, text: await translateText(src[i].text) });
         }
         document.getElementById("oromo").value = cuesToSrt(result);
         cues = result;
-        status.textContent = "Done. Check the text, then tap 'Show subtitles on video'.";
+        setStatus("Done (" + cues.length + " subtitles). Now tap button 4, then play the video.");
       } catch (e) {
-        status.textContent = "Error: " + e.message + ". Try shorter text or try later.";
+        setStatus("Error: " + e.message + ". Try shorter text or try later.");
       }
-      btn.disabled = false;
+      translateBtn.disabled = false;
     });
 
     document.getElementById("applyBtn").addEventListener("click", function () {
       cues = parseCues(document.getElementById("oromo").value);
-      status.textContent = cues.length ? "Subtitles ready. Press play on the video." : "No subtitles found in the Oromo box.";
+      if (cues.length) {
+        setStatus("Subtitles ready (" + cues.length + "). Scroll up, go to 0:00, press play.");
+        videoEl.scrollIntoView({ behavior: "smooth", block: "center" });
+        showCue();
+      } else {
+        setStatus("No subtitles found in the Oromo box. Tap button 3 first.");
+      }
     });
 
-    video.addEventListener("timeupdate", function () {
-      var t = video.currentTime, line = "";
+    function showCue() {
+      var t = videoEl.currentTime, line = "";
       for (var i = 0; i < cues.length; i++) {
         if (t >= cues[i].start && t < cues[i].end) { line = cues[i].text; break; }
       }
       subsBox.textContent = line;
-    });
+    }
+    videoEl.addEventListener("timeupdate", showCue);
+    videoEl.addEventListener("seeked", showCue);
 
     document.getElementById("saveBtn").addEventListener("click", function () {
       var txt = document.getElementById("oromo").value;
-      if (!txt.trim()) { status.textContent = "Nothing to save yet."; return; }
+      if (!txt.trim()) { setStatus("Nothing to save yet."); return; }
       var a = document.createElement("a");
       a.href = URL.createObjectURL(new Blob([txt], { type: "text/plain" }));
       a.download = "afaan-oromo-subtitles.srt";
       a.click();
+      setStatus("Subtitle file saved to your phone.");
     });
   </script>
 
@@ -186,7 +198,7 @@
     import { pipeline } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3";
 
     var autoBtn = document.getElementById("autoBtn");
-    var st = document.getElementById("status");
+    var st = document.getElementById("statusLine");
     var asr = null;
 
     async function getAudio(file) {
@@ -206,6 +218,7 @@
 
     function ts(t) {
       var ms = Math.round((t % 1) * 1000), s = Math.floor(t);
+      if (ms === 1000) { ms = 0; s += 1; }
       function p(n, w) { n = String(n); while (n.length < w) n = "0" + n; return n; }
       return p(Math.floor(s / 3600), 2) + ":" + p(Math.floor(s / 60) % 60, 2) + ":" + p(s % 60, 2) + "," + p(ms, 3);
     }
