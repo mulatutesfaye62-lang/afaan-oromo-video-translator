@@ -12,6 +12,7 @@
   textarea { min-height: 130px; }
   button { width: 100%; padding: 14px; margin-top: 12px; font-size: 1.1rem; border: none; border-radius: 8px; background: #1a7f4b; color: #fff; }
   button.alt { background: #2b5fb3; }
+  button.auto { background: #b3562b; }
   button:disabled { background: #999; }
   #statusLine { position: sticky; top: 0; z-index: 10; padding: 10px; background: #fff3cd; border: 1px solid #e0c36a; border-radius: 8px; font-weight: bold; }
   #stage { position: relative; margin-top: 10px; background: #000; border-radius: 8px; overflow: hidden; aspect-ratio: 16/9; }
@@ -34,8 +35,10 @@
 <label for="email">Your email (optional, bigger free translation limit)</label>
 <input id="email" type="email" placeholder="name@example.com">
 
-<label for="english">2. English transcript from YouTube (with times)</label>
-<textarea id="english" placeholder="Paste the YouTube transcript here"></textarea>
+<button id="listenBtn" class="auto">2. Auto-listen: play video and write English captions</button>
+
+<label for="english">English captions (auto-filled, or paste a YouTube transcript)</label>
+<textarea id="english" placeholder="English captions appear here"></textarea>
 <button id="trBtn">3. Translate to Afaan Oromo</button>
 
 <label for="oromo">Afaan Oromo subtitles (editable)</label>
@@ -70,15 +73,18 @@
   }
   window.onYouTubeIframeAPIReady = function () { if (pendingId) makePlayer(pendingId); };
   function makePlayer(id) {
-    if (player && player.loadVideoById) { player.loadVideoById(id); return; }
+    if (player && player.loadVideoById) { player.cueVideoById(id); return; }
     player = new YT.Player("player", { videoId: id, playerVars: { playsinline: 1, fs: 0, rel: 0 } });
+  }
+  function getTime() {
+    try { return player && player.getCurrentTime ? player.getCurrentTime() : 0; } catch (e) { return 0; }
   }
   $("loadBtn").addEventListener("click", function () {
     var link = $("link").value.trim(), id = videoId(link);
     if (!id) { setStatus("I could not find a video ID in that link."); return; }
     save("yt_link", link);
     if (window.YT && YT.Player) makePlayer(id); else pendingId = id;
-    setStatus("Video loaded. Now copy the English transcript from YouTube (see instructions) and paste it in box 2.");
+    setStatus("Video loaded. Next: tap the orange button 2.");
   });
   $("fsBtn").addEventListener("click", function () {
     var f = stage.requestFullscreen || stage.webkitRequestFullscreen;
@@ -133,9 +139,7 @@
   }
 
   function showCue() {
-    var t = 0;
-    try { t = player && player.getCurrentTime ? player.getCurrentTime() : 0; } catch (e) {}
-    var line = "";
+    var t = getTime(), line = "";
     for (var i = 0; i < cues.length; i++) { if (t >= cues[i].start && t < cues[i].end) { line = cues[i].text; break; } }
     subsEl.textContent = line;
     subsEl.style.display = line ? "block" : "none";
@@ -148,6 +152,65 @@
   }
   $("applyBtn").addEventListener("click", applyCues);
 
+  /* ---------- Auto-listen ---------- */
+  var listenBtn = $("listenBtn"), rec = null, listening = false, heard = [], lastEnd = 0;
+  var startLabel = listenBtn.textContent;
+
+  function stopListen(msg) {
+    listening = false;
+    try { if (rec) rec.stop(); } catch (e) {}
+    listenBtn.textContent = startLabel;
+    if (msg) setStatus(msg);
+  }
+
+  listenBtn.addEventListener("click", function () {
+    if (listening) { stopListen("Stopped. " + heard.length + " caption lines saved. Tap button 3 to translate."); return; }
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { setStatus("This browser has no speech recognition. Use Chrome on Android."); return; }
+    if (!player || !player.playVideo) { setStatus("Load the video first (button 1)."); return; }
+    heard = enEl.value.indexOf("-->") > -1 ? parseSrt(enEl.value) : [];
+    lastEnd = getTime();
+    rec = new SR();
+    rec.lang = "en-US";
+    rec.continuous = true;
+    rec.interimResults = false;
+    rec.onresult = function (ev) {
+      for (var i = ev.resultIndex; i < ev.results.length; i++) {
+        if (!ev.results[i].isFinal) continue;
+        var txt = ev.results[i][0].transcript.trim();
+        if (!txt) continue;
+        var end = getTime();
+        var start = Math.max(lastEnd, end - Math.max(2, txt.length / 13));
+        if (end <= start) end = start + 2;
+        heard.push({ start: start, end: end, text: txt });
+        lastEnd = end;
+      }
+      enEl.value = toSrt(heard);
+      save("yt_en", enEl.value);
+      setStatus("Listening... " + heard.length + " lines so far. Video time " + Math.floor(getTime()) + "s. Keep volume up, no headphones.");
+    };
+    rec.onerror = function (e) {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        stopListen("Microphone is blocked. Allow the microphone for this site in Chrome (lock icon next to the address), then try again.");
+      } else if (e.error !== "no-speech" && e.error !== "aborted") {
+        setStatus("Listen problem: " + e.error + ". It will try to continue.");
+      }
+    };
+    rec.onend = function () {
+      if (!listening) return;
+      var st = -1;
+      try { st = player.getPlayerState(); } catch (e) {}
+      if (st === 0) { stopListen("Video ended. " + heard.length + " caption lines saved. Tap button 3 to translate."); return; }
+      setTimeout(function () { try { if (listening) rec.start(); } catch (e) {} }, 300);
+    };
+    listening = true;
+    try { rec.start(); } catch (e) { listening = false; setStatus("Could not start listening: " + e.message); return; }
+    player.playVideo();
+    listenBtn.textContent = "Stop listening";
+    setStatus("Listening... Allow the microphone if Chrome asks.");
+  });
+
+  /* ---------- Translation ---------- */
   function decodeHtml(s) { var d = document.createElement("textarea"); d.innerHTML = s; return d.value; }
   async function translateOne(text, email) {
     var params = { q: text.slice(0, 450), langpair: "en|om" };
@@ -173,10 +236,11 @@
 
   var trBtn = $("trBtn");
   trBtn.addEventListener("click", async function () {
+    if (listening) stopListen();
     var text = enEl.value.trim();
-    if (!text) { setStatus("Paste the English transcript first."); return; }
+    if (!text) { setStatus("Make English captions first (button 2)."); return; }
     var src = parseTranscript(text);
-    if (!src.length) { setStatus("I could not find times in the transcript. Copy it with the times shown."); return; }
+    if (!src.length) { setStatus("I could not find times in the captions."); return; }
     if (tr.key !== text) tr = { key: text, done: [] };
     var email = emEl.value.trim(); save("yt_email", email);
     trBtn.disabled = true;
@@ -206,7 +270,7 @@
     setStatus("Subtitle file saved to your phone.");
   });
   $("clearBtn").addEventListener("click", function () {
-    enEl.value = ""; omEl.value = ""; cues = []; tr = { key: "", done: [] };
+    enEl.value = ""; omEl.value = ""; cues = []; heard = []; tr = { key: "", done: [] };
     save("yt_en", ""); save("yt_om", ""); setStatus("Saved work cleared.");
   });
 })();
