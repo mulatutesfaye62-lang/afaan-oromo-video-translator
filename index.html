@@ -11,6 +11,7 @@
     label { display: block; margin: 16px 0 6px; font-weight: bold; }
     textarea { width: 100%; box-sizing: border-box; min-height: 140px; padding: 10px; font-size: 1rem; border: 1px solid #aaa; border-radius: 8px; }
     button { width: 100%; padding: 14px; margin-top: 14px; font-size: 1.1rem; border: none; border-radius: 8px; background: #1a7f4b; color: #fff; }
+    button:disabled { background: #888; }
     #status { margin-top: 10px; color: #555; }
   </style>
 </head>
@@ -28,11 +29,59 @@
   <textarea id="oromo" placeholder="Translation will appear here"></textarea>
 
   <script>
-    document.getElementById("translateBtn").addEventListener("click", function () {
+    function splitText(text) {
+      var parts = text.match(/[^.!?\n]+[.!?]*\s*/g) || [text];
+      var chunks = [], cur = "";
+      parts.forEach(function (p) {
+        while (p.length > 400) {
+          if (cur.trim()) { chunks.push(cur.trim()); cur = ""; }
+          chunks.push(p.slice(0, 400));
+          p = p.slice(400);
+        }
+        if ((cur + p).length > 400) {
+          if (cur.trim()) chunks.push(cur.trim());
+          cur = p;
+        } else {
+          cur += p;
+        }
+      });
+      if (cur.trim()) chunks.push(cur.trim());
+      return chunks;
+    }
+
+    async function translateChunk(chunk) {
+      var url = "https://api.mymemory.translated.net/get?" +
+        new URLSearchParams({ q: chunk, langpair: "en|om" });
+      var res = await fetch(url);
+      if (!res.ok) throw new Error("Service error " + res.status);
+      var data = await res.json();
+      if (data.responseStatus != 200) {
+        throw new Error(data.responseDetails || "Translation failed");
+      }
+      return data.responseData.translatedText;
+    }
+
+    var btn = document.getElementById("translateBtn");
+    var status = document.getElementById("status");
+
+    btn.addEventListener("click", async function () {
       var text = document.getElementById("english").value.trim();
-      var status = document.getElementById("status");
       if (!text) { status.textContent = "Please paste some English text first."; return; }
-      status.textContent = "Translation service not connected yet (Step 2).";
+      btn.disabled = true;
+      status.textContent = "Translating...";
+      try {
+        var chunks = splitText(text);
+        var out = [];
+        for (var i = 0; i < chunks.length; i++) {
+          status.textContent = "Translating " + (i + 1) + " of " + chunks.length + "...";
+          out.push(await translateChunk(chunks[i]));
+        }
+        document.getElementById("oromo").value = out.join(" ");
+        status.textContent = "Done. Please review and correct the Afaan Oromo text.";
+      } catch (e) {
+        status.textContent = "Error: " + e.message + ". Check your internet or try shorter text.";
+      }
+      btn.disabled = false;
     });
   </script>
 </body>
