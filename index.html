@@ -13,6 +13,7 @@
     input[type=file] { width: 100%; font-size: 1rem; }
     button { width: 100%; padding: 14px; margin-top: 14px; font-size: 1.1rem; border: none; border-radius: 8px; background: #1a7f4b; color: #fff; }
     button.alt { background: #2b5fb3; }
+    button.auto { background: #b3562b; }
     button:disabled { background: #888; }
     video { width: 100%; margin-top: 10px; border-radius: 8px; background: #000; }
     #subs { min-height: 56px; margin-top: 6px; padding: 10px; background: #111; color: #fff; font-size: 1.15rem; text-align: center; border-radius: 8px; }
@@ -28,8 +29,10 @@
   <video id="video" controls playsinline></video>
   <div id="subs"></div>
 
-  <label for="english">2. English captions (plain text, or SRT/VTT with times)</label>
-  <textarea id="english" placeholder="Paste English captions or transcript here"></textarea>
+  <button id="autoBtn" class="auto">2. Auto-write English captions from video</button>
+
+  <label for="english">English captions (auto-filled, you can fix them)</label>
+  <textarea id="english" placeholder="English captions appear here"></textarea>
 
   <button id="translateBtn">3. Translate to Afaan Oromo</button>
   <div id="status"></div>
@@ -133,7 +136,7 @@
 
     btn.addEventListener("click", async function () {
       var text = document.getElementById("english").value.trim();
-      if (!text) { status.textContent = "Please paste English text first."; return; }
+      if (!text) { status.textContent = "Please make English captions first."; return; }
       var src = text.indexOf("-->") > -1 ? parseCues(text) : null;
       if (!src) {
         if (!video.duration || !isFinite(video.duration)) { status.textContent = "Choose a video first so I can time the subtitles."; return; }
@@ -176,6 +179,68 @@
       a.href = URL.createObjectURL(new Blob([txt], { type: "text/plain" }));
       a.download = "afaan-oromo-subtitles.srt";
       a.click();
+    });
+  </script>
+
+  <script type="module">
+    import { pipeline } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3";
+
+    var autoBtn = document.getElementById("autoBtn");
+    var st = document.getElementById("status");
+    var asr = null;
+
+    async function getAudio(file) {
+      var buf = await file.arrayBuffer();
+      var Ctx = window.AudioContext || window.webkitAudioContext;
+      var ctx = new Ctx();
+      var decoded = await ctx.decodeAudioData(buf);
+      var length = Math.ceil(decoded.duration * 16000);
+      var off = new OfflineAudioContext(1, length, 16000);
+      var src = off.createBufferSource();
+      src.buffer = decoded;
+      src.connect(off.destination);
+      src.start();
+      var rendered = await off.startRendering();
+      return rendered.getChannelData(0);
+    }
+
+    function ts(t) {
+      var ms = Math.round((t % 1) * 1000), s = Math.floor(t);
+      function p(n, w) { n = String(n); while (n.length < w) n = "0" + n; return n; }
+      return p(Math.floor(s / 3600), 2) + ":" + p(Math.floor(s / 60) % 60, 2) + ":" + p(s % 60, 2) + "," + p(ms, 3);
+    }
+
+    autoBtn.addEventListener("click", async function () {
+      var file = document.getElementById("file").files[0];
+      if (!file) { st.textContent = "Choose a video first."; return; }
+      autoBtn.disabled = true;
+      try {
+        st.textContent = "Reading the video sound...";
+        var audio = await getAudio(file);
+        if (!asr) {
+          st.textContent = "Downloading speech model (first time only)...";
+          asr = await pipeline("automatic-speech-recognition", "Xenova/whisper-tiny.en", {
+            dtype: "q8",
+            progress_callback: function (p) {
+              if (p.status === "progress") st.textContent = "Downloading speech model " + Math.round(p.progress) + "%";
+            }
+          });
+        }
+        st.textContent = "Listening to the video... this can take 1-3 minutes. Keep this page open.";
+        var out = await asr(audio, { return_timestamps: true, chunk_length_s: 30 });
+        var dur = audio.length / 16000;
+        var chunks = out.chunks || [{ text: out.text, timestamp: [0, dur] }];
+        var srt = chunks.map(function (c, i) {
+          var s = c.timestamp[0] || 0;
+          var e = c.timestamp[1] == null ? dur : c.timestamp[1];
+          return (i + 1) + "\n" + ts(s) + " --> " + ts(e) + "\n" + c.text.trim() + "\n";
+        }).join("\n");
+        document.getElementById("english").value = srt;
+        st.textContent = "English captions ready. Fix any mistakes, then tap button 3.";
+      } catch (e) {
+        st.textContent = "Auto-captions failed: " + e.message;
+      }
+      autoBtn.disabled = false;
     });
   </script>
 </body>
