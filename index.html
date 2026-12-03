@@ -4,30 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mulatu-App</title>
-  <style>
-  textarea { min-height: 45vh !important; font-size: 1.05rem !important; }
-  textarea.full { position: fixed !important; top: 0; left: 0; width: 100vw !important; height: 100vh !important; min-height: 100vh !important; z-index: 1000; border-radius: 0 !important; padding: 64px 12px 12px !important; margin: 0; box-sizing: border-box; }
-  #doneBtn { display: none; position: fixed; top: 8px; right: 8px; z-index: 1001; width: auto !important; margin: 0 !important; padding: 10px 22px !important; }
-</style>
-<script>
-document.addEventListener("DOMContentLoaded", function () {
-  var done = document.createElement("button");
-  done.id = "doneBtn"; done.textContent = "Done";
-  document.body.appendChild(done);
-  var cur = null;
-  function closeBox() {
-    if (cur) { cur.classList.remove("full"); cur.blur(); cur = null; }
-    done.style.display = "none";
-  }
-  document.querySelectorAll("textarea").forEach(function (t) {
-    t.addEventListener("focus", function () {
-      cur = t; t.classList.add("full"); done.style.display = "block";
-    });
-  });
-  done.addEventListener("click", closeBox);
-});
-</script>
-  <link rel="manifest" href="manifest.webmanifest">
+<link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#1a7f4b">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <style>
@@ -36,7 +13,7 @@ document.addEventListener("DOMContentLoaded", function () {
   .sub { margin: 0 0 8px; color: #555; }
   label { display: block; margin: 16px 0 6px; font-weight: bold; }
   textarea, input[type=email], input[type=text] { width: 100%; box-sizing: border-box; padding: 10px; font-size: 1rem; border: 1px solid #aaa; border-radius: 8px; }
-  textarea { min-height: 140px; }
+  textarea { min-height: 45vh; font-size: 1.05rem; }
   input[type=file] { width: 100%; font-size: 1rem; }
   button { width: 100%; padding: 14px; margin-top: 12px; font-size: 1.1rem; border: none; border-radius: 8px; background: #1a7f4b; color: #fff; }
   button.alt { background: #2b5fb3; }
@@ -57,6 +34,12 @@ document.addEventListener("DOMContentLoaded", function () {
   #stage:fullscreen #ytBox { width: 100%; height: 100%; aspect-ratio: auto; }
   #stage:fullscreen #subs { font-size: 1.4rem; bottom: 70px; }
   .hide { display: none; }
+
+  textarea.full { position: fixed !important; top: 0; left: 0; width: 100vw !important; height: 100vh !important; min-height: 100vh !important; z-index: 1000; border-radius: 0 !important; padding: 64px 12px 12px !important; margin: 0; box-sizing: border-box; }
+  #doneBtn { display: none; position: fixed; top: 8px; right: 8px; z-index: 1001; width: auto; margin: 0; padding: 10px 22px; }
+  #textView { display: none; position: fixed; inset: 0; z-index: 1002; background: #fff; overflow: auto; padding: 70px 14px 20px; box-sizing: border-box; font-size: 1.2rem; line-height: 1.6; white-space: pre-wrap; }
+  #textBar { display: none; position: fixed; top: 8px; left: 8px; right: 8px; z-index: 1003; gap: 8px; }
+  #textBar button { flex: 1; margin: 0; padding: 10px; }
 </style>
 </head>
 <body>
@@ -92,18 +75,23 @@ document.addEventListener("DOMContentLoaded", function () {
 <button id="autoBtn" class="auto">2. Auto-write English captions from video</button>
 <button id="listenBtn" class="auto hide">2. Auto-listen: play video and write English captions</button>
 
-<label for="english">English captions (auto-filled, or paste a transcript with times)</label>
+<label for="english">English captions (tap the box to open it full screen)</label>
 <textarea id="english" placeholder="English captions appear here"></textarea>
 
 <button id="translateBtn">3. Translate to Afaan Oromo</button>
 
-<label for="oromo">Afaan Oromo subtitles (editable)</label>
+<label for="oromo">Afaan Oromo subtitles (tap the box to open it full screen)</label>
 <textarea id="oromo" placeholder="Translated subtitles appear here"></textarea>
+<button id="textOnlyBtn" class="alt">Show text only (no numbers)</button>
 
 <button id="applyBtn" class="alt">4. Use these subtitles on the video</button>
 <button id="saveBtn" class="alt">Download Oromo subtitles (.srt)</button>
 <button id="saveEnBtn" class="alt">Download English captions (.srt)</button>
 <button id="clearBtn" class="gray">Clear saved work</button>
+
+<button id="doneBtn">Done</button>
+<div id="textView"></div>
+<div id="textBar"><button id="copyTextBtn">Copy text</button><button id="closeTextBtn" class="gray">Close</button></div>
 
 <script src="https://www.youtube.com/iframe_api"></script>
 <script>
@@ -113,6 +101,7 @@ document.addEventListener("DOMContentLoaded", function () {
   var enEl = $("english"), omEl = $("oromo"), emEl = $("email");
   var mode = "file", cues = [], tr = { key: "", done: [] };
   var player = null, pendingId = null;
+  var listening = false, rec = null, heard = [], lastEnd = 0;
 
   function setStatus(m) { statusEl.textContent = m; }
   window.addEventListener("error", function (e) { setStatus("Page error: " + e.message); });
@@ -134,6 +123,43 @@ document.addEventListener("DOMContentLoaded", function () {
   enEl.addEventListener("input", function () { save("mu_en", enEl.value); });
   omEl.addEventListener("input", function () { save("mu_om", omEl.value); });
   omEl.addEventListener("change", function () { applyCues(); });
+
+  /* ---------- Full-screen text boxes ---------- */
+  var doneBtn = $("doneBtn"), curBox = null;
+  [enEl, omEl].forEach(function (t) {
+    t.addEventListener("focus", function () {
+      curBox = t; t.classList.add("full"); doneBtn.style.display = "block";
+    });
+  });
+  doneBtn.addEventListener("click", function () {
+    if (curBox) { curBox.classList.remove("full"); curBox.blur(); curBox = null; }
+    doneBtn.style.display = "none";
+  });
+
+  /* ---------- Text only view ---------- */
+  var textView = $("textView"), textBar = $("textBar");
+  function cleanText() {
+    return omEl.value.replace(/\r/g, "").split(/\n\s*\n/).map(function (b) {
+      return b.split("\n").filter(function (l) {
+        return l.trim() && !/^\d+$/.test(l.trim()) && l.indexOf("-->") < 0;
+      }).join(" ");
+    }).filter(Boolean).join("\n\n");
+  }
+  $("textOnlyBtn").addEventListener("click", function () {
+    textView.textContent = cleanText() || "Nothing translated yet.";
+    textView.style.display = "block"; textBar.style.display = "flex";
+  });
+  $("closeTextBtn").addEventListener("click", function () {
+    textView.style.display = "none"; textBar.style.display = "none";
+  });
+  $("copyTextBtn").addEventListener("click", function () {
+    var b = $("copyTextBtn");
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(cleanText()).then(function () {
+        b.textContent = "Copied"; setTimeout(function () { b.textContent = "Copy text"; }, 1500);
+      });
+    }
+  });
 
   /* ---------- Tabs ---------- */
   function setMode(m) {
@@ -177,7 +203,7 @@ document.addEventListener("DOMContentLoaded", function () {
     if (!id) { setStatus("I could not find a video ID in that link."); return; }
     save("mu_link", link);
     if (window.YT && YT.Player) makePlayer(id); else pendingId = id;
-    setStatus("YouTube video loaded. Next: tap the orange button 2 (or paste a transcript in the English box).");
+    setStatus("YouTube video loaded. Next: tap the orange button 2, or paste a transcript with times in the English box.");
   });
 
   function getTime() {
@@ -350,11 +376,15 @@ document.addEventListener("DOMContentLoaded", function () {
     translateBtn.disabled = true;
     await keepAwake(true);
     try {
-      for (var i = tr.done.length; i < src.length; i++) {
-        setStatus("Translating " + (i + 1) + " of " + src.length + "... keep this page open.");
-        var t = await translateText(src[i].text, email);
-        tr.done.push({ start: src[i].start, end: src[i].end, text: t });
-        if (i % 5 === 4) writeOromo();
+      var BATCH = 3;
+      for (var i = tr.done.length; i < src.length; i += BATCH) {
+        var group = src.slice(i, i + BATCH);
+        setStatus("Translating " + Math.min(i + BATCH, src.length) + " of " + src.length + "... keep this page open.");
+        var results = await Promise.all(group.map(function (c) { return translateText(c.text, email); }));
+        results.forEach(function (t, k) {
+          tr.done.push({ start: group[k].start, end: group[k].end, text: t });
+        });
+        if ((i / BATCH) % 3 === 2) writeOromo();
       }
       writeOromo(); applyCues();
       setStatus("Done: " + tr.done.length + " subtitles. Press play on the video.");
@@ -368,7 +398,7 @@ document.addEventListener("DOMContentLoaded", function () {
     translateBtn.disabled = false;
   });
 
-  /* ---------- Auto captions from a video file (Whisper in the browser) ---------- */
+  /* ---------- Auto captions from a video file (in the browser) ---------- */
   async function readFileBytes(file) {
     try { return await file.arrayBuffer(); }
     catch (e) {
@@ -449,7 +479,7 @@ document.addEventListener("DOMContentLoaded", function () {
   });
 
   /* ---------- Auto-listen for YouTube (microphone) ---------- */
-  var listenBtn = $("listenBtn"), rec = null, listening = false, heard = [], lastEnd = 0;
+  var listenBtn = $("listenBtn");
   var listenLabel = listenBtn.textContent;
   function stopListen(msg) {
     listening = false;
@@ -526,12 +556,11 @@ document.addEventListener("DOMContentLoaded", function () {
   setMode("file");
 })();
 </script>
-  <script>
+
+<script>
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js").catch(function () {});
 }
 </script>
-<script>
 </body>
 </html>
-
