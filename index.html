@@ -4,6 +4,29 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mulatu-App</title>
+  <style>
+  textarea { min-height: 45vh !important; font-size: 1.05rem !important; }
+  textarea.full { position: fixed !important; top: 0; left: 0; width: 100vw !important; height: 100vh !important; min-height: 100vh !important; z-index: 1000; border-radius: 0 !important; padding: 64px 12px 12px !important; margin: 0; box-sizing: border-box; }
+  #doneBtn { display: none; position: fixed; top: 8px; right: 8px; z-index: 1001; width: auto !important; margin: 0 !important; padding: 10px 22px !important; }
+</style>
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+  var done = document.createElement("button");
+  done.id = "doneBtn"; done.textContent = "Done";
+  document.body.appendChild(done);
+  var cur = null;
+  function closeBox() {
+    if (cur) { cur.classList.remove("full"); cur.blur(); cur = null; }
+    done.style.display = "none";
+  }
+  document.querySelectorAll("textarea").forEach(function (t) {
+    t.addEventListener("focus", function () {
+      cur = t; t.classList.add("full"); done.style.display = "block";
+    });
+  });
+  done.addEventListener("click", closeBox);
+});
+</script>
   <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#1a7f4b">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
